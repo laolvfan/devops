@@ -1,6 +1,7 @@
 """E8-E10 teaching profile: explicit C/Make rules, GCC dependency observation."""
 import argparse, csv, difflib, json, re, shutil, subprocess, time
 from pathlib import Path
+from mdfixer import WILDCARD, explicit_patch, wildcard_files
 
 def save(p, data):
     p=Path(p); p.parent.mkdir(parents=True,exist_ok=True)
@@ -41,6 +42,7 @@ def declarations(p):
         dep=m[1]
         for _ in range(8):
             dep=re.sub(r'\$\((\w+)\)',lambda x:variables.get(x[1],x[0]),dep)
+        dep=WILDCARD.sub(lambda match: ' '.join(wildcard_files(p,match[1])),dep)
         if '$' in dep or '%' in dep or '|' in dep: raise ValueError('UNSUPPORTED_DECLARATION')
         graph[target]=sorted(set(dep.split()))
     return graph,variables.get('CFLAGS','')
@@ -73,14 +75,18 @@ def scan(p, old=None):
             'resolved':[list(x) for x in sorted(previous-current)],'refreshed':refreshed,'reused':reused,
             'elapsed_s':time.perf_counter()-start}
 
-def patch(p,report):
+def patch(p,report,*,strategy='teaching'):
+    if strategy not in ('teaching','paper'): raise ValueError('UNKNOWN_REPAIR_STRATEGY')
     if report['commit']!=run(['git','rev-parse','HEAD'],p).strip(): raise ValueError('STALE_REPORT')
-    original=(p/'Makefile').read_text(); changed=original; edits=[]
+    original=(p/'Makefile').read_text(); changed=original; edits=[]; edges={}
     for f in report['findings']:
         if f['type']!='MISSING': continue
         t,d=f['target'],f['dependency']
         if not re.fullmatch(r'[\w./-]+',d) or '..' in Path(d).parts or Path(d).is_absolute(): raise ValueError('UNSAFE_PATH')
         if not (p/d).is_file(): raise ValueError('MISSING_INPUT')
+        if strategy=='paper':
+            edges.setdefault(t,set()).add(d)
+            continue
         m=re.search(r'^'+re.escape(t)+r': (.*)$',changed,re.M)
         if not m: raise ValueError('UNSUPPORTED_TARGET')
         raw=m[1]; macros=re.findall(r'\$\((\w+)\)',raw)
@@ -91,6 +97,7 @@ def patch(p,report):
         else:
             changed=changed[:m.end()]+' '+d+changed[m.end():]; style='mixed' if macros else 'direct'
         edits.append({'target':t,'dependency':d,'style':style})
+    if strategy=='paper': changed,edits=explicit_patch(p,original,edges)
     diff=''.join(difflib.unified_diff(original.splitlines(True),changed.splitlines(True),fromfile='a/Makefile',tofile='b/Makefile'))
     return diff,edits
 
