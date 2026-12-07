@@ -76,3 +76,25 @@ devops/
 | E5–E7 | 真实项目 DRAFT 工程、自动构建、故障场景与 CI 拒绝恢复 | [E5](docs/E5/README.md)、[E6](docs/E6/README.md)、[E7](docs/E7/report.md) |
 | E8–E10 | 个人实验与测试扩展，组内合并为统一版本 | [docs/students](docs/students/) |
 | E11–E12 | 轨道内集成与 A11/B11 接口联调 | 进行中，入口 `python3 run_e11e12.py` |
+
+## MDFixer 扩展实验
+
+显式修复按论文第 III-D 节实现教学范围内的 Target、Macro 和 Hybrid 转换。Macro 给出错目标新增专用宏。Hybrid 当前支持同一目录下的头文件分组，只有通配符匹配集合与待补集合一致时才使用通配符。
+
+隐式修复支持实验样例中的 `%.o: %.c` 和 GCC。DeepSeek 根据 Makefile 和 MD 报告选择生成 `.d` 文件或为目标补写具体依赖。程序将建议转换为 Makefile 补丁，在副本中独立检查构建、运行、增量重建及新增 RD。该实验入口保留候选和验证副本，供复核或手工应用。
+
+复现需要 Python 3.10 或更新版本、GNU Make、GCC 和 Git 2.28 或更新版本。
+
+```bash
+python3 -m unittest discover -s labs/e8e10 -p 'test_*.py' -v
+python3 labs/e8e10/demo_mdfixer.py --out work/mdfixer-demo
+```
+
+演示会生成共享宏和隐式规则样例，保存补丁、日志和 `summary.json`。默认使用固定隐式候选。配置 `DEEPSEEK_API_KEY` 环境变量后可在新目录加 `--live` 实测，模型可用 `--deepseek-model` 指定。
+
+已有样例也可以直接提交修复。输出目录须是项目之外的新目录。可用 `--report` 指定同一提交的 MD JSON，或用 `--proposal` 回放已有候选。
+
+```bash
+python3 labs/e8e10/repair_mdfixer.py --project work/mdfixer-demo/implicit-project \
+  --proposal work/mdfixer-demo/implicit/proposal.json --out work/mdfixer-replay
+```

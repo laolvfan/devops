@@ -1,6 +1,7 @@
 """E8-E10 teaching profile: explicit C/Make rules, GCC dependency observation."""
 import argparse, csv, difflib, json, re, shutil, subprocess, time
 from pathlib import Path
+from mdfixer import WILDCARD, depfile_dependencies, explicit_patch, has_pattern_recipe, implicit_patch, wildcard_files
 
 def save(p, data):
     p=Path(p); p.parent.mkdir(parents=True,exist_ok=True)
@@ -33,16 +34,22 @@ def commit(p, msg):
 
 def declarations(p):
     text=(p/'Makefile').read_text()
-    variables=dict(re.findall(r'^(\w+)\s*=\s*(.*)$',text,re.M))
+    variables=dict(re.findall(r'^(\w+)[ \t]*=[ \t]*(.*)$',text,re.M))
     graph={}
+    pattern=has_pattern_recipe(text)
     for target in ['main.o','helper.o']:
         m=re.search(r'^'+re.escape(target)+r': ([^\n]*)$',text,re.M)
-        if not m: raise ValueError('UNSUPPORTED_RULE '+target)
-        dep=m[1]
+        if not m and not pattern: raise ValueError('UNSUPPORTED_RULE '+target)
+        dep=m[1] if m else ''
         for _ in range(8):
             dep=re.sub(r'\$\((\w+)\)',lambda x:variables.get(x[1],x[0]),dep)
+        dep=WILDCARD.sub(lambda match: ' '.join(wildcard_files(p,match[1])),dep)
         if '$' in dep or '%' in dep or '|' in dep: raise ValueError('UNSUPPORTED_DECLARATION')
-        graph[target]=sorted(set(dep.split()))
+        prerequisites=set(dep.split())
+        if pattern:
+            prerequisites.add(target.replace('.o','.c'))
+            prerequisites.update(depfile_dependencies(p,text,target))
+        graph[target]=sorted(prerequisites)
     return graph,variables.get('CFLAGS','')
 
 def scan(p, old=None):
@@ -73,14 +80,18 @@ def scan(p, old=None):
             'resolved':[list(x) for x in sorted(previous-current)],'refreshed':refreshed,'reused':reused,
             'elapsed_s':time.perf_counter()-start}
 
-def patch(p,report):
+def patch(p,report,*,strategy='teaching',proposal=None):
+    if strategy not in ('teaching','paper'): raise ValueError('UNKNOWN_REPAIR_STRATEGY')
     if report['commit']!=run(['git','rev-parse','HEAD'],p).strip(): raise ValueError('STALE_REPORT')
-    original=(p/'Makefile').read_text(); changed=original; edits=[]
+    original=(p/'Makefile').read_text(); changed=original; edits=[]; edges={}
     for f in report['findings']:
         if f['type']!='MISSING': continue
         t,d=f['target'],f['dependency']
         if not re.fullmatch(r'[\w./-]+',d) or '..' in Path(d).parts or Path(d).is_absolute(): raise ValueError('UNSAFE_PATH')
         if not (p/d).is_file(): raise ValueError('MISSING_INPUT')
+        if strategy=='paper':
+            edges.setdefault(t,set()).add(d)
+            continue
         m=re.search(r'^'+re.escape(t)+r': (.*)$',changed,re.M)
         if not m: raise ValueError('UNSUPPORTED_TARGET')
         raw=m[1]; macros=re.findall(r'\$\((\w+)\)',raw)
@@ -91,12 +102,18 @@ def patch(p,report):
         else:
             changed=changed[:m.end()]+' '+d+changed[m.end():]; style='mixed' if macros else 'direct'
         edits.append({'target':t,'dependency':d,'style':style})
+    if strategy=='paper' and edges and has_pattern_recipe(original):
+        if proposal is None: raise ValueError('IMPLICIT_PROPOSAL_REQUIRED')
+        diff=implicit_patch(original,edges,proposal)
+        edits=[{'target':t,'dependency':d,'style':'implicit'} for t,deps in edges.items() for d in sorted(deps)]
+        return diff,edits
+    if strategy=='paper': changed,edits=explicit_patch(p,original,edges)
     diff=''.join(difflib.unified_diff(original.splitlines(True),changed.splitlines(True),fromfile='a/Makefile',tofile='b/Makefile'))
     return diff,edits
 
-def validate(p, patchfile, evidence, fail_test=False):
+def validate(p, patchfile, evidence, fail_test=False, *, baseline=None, writeback=True):
     evidence.mkdir(parents=True); before=(p/'Makefile').read_bytes()
-    sandbox=evidence/'sandbox'; shutil.copytree(p,sandbox,ignore=shutil.ignore_patterns('.git','*.o','app'))
+    sandbox=evidence/'sandbox'; shutil.copytree(p,sandbox,ignore=shutil.ignore_patterns('.git','*.o','*.d','app'))
     run(['git','init','-b','main'],sandbox)
     run(['git','config','user.name','ValidationSandbox'],sandbox)
     run(['git','config','user.email','fixture@localhost'],sandbox)
@@ -113,10 +130,16 @@ def validate(p, patchfile, evidence, fail_test=False):
         checks['header_change']=run(['./app'],sandbox).strip()=='2'
         recheck=scan(sandbox); save(evidence/'recheck.json',recheck)
         checks['no_missing']=not any(f['type']=='MISSING' for f in recheck['findings'])
+        if baseline is not None:
+            def redundant(report):
+                return {(f['target'],f['dependency']) for f in report['findings'] if f['type']=='REDUNDANT'}
+            added_rd=sorted(redundant(recheck)-redundant(baseline))
+            checks['no_new_redundant']=not added_rd
+            save(evidence/'added-redundant.json',added_rd)
     except (ValueError,subprocess.TimeoutExpired) as ex: error=str(ex)
     accepted=bool(checks) and all(checks.values()) and error is None
     # Source remains untouched until all checks pass. Evidence sandbox is retained.
-    if accepted: (p/'Makefile').write_bytes((sandbox/'Makefile').read_bytes())
+    if accepted and writeback: (p/'Makefile').write_bytes((sandbox/'Makefile').read_bytes())
     unchanged=(p/'Makefile').read_bytes()==before
     result={'accepted':accepted,'checks':checks,'error':error,'source_unchanged':unchanged,'rollback':not accepted and unchanged}
     save(evidence/'validation.json',result);return result
