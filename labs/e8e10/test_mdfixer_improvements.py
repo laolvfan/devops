@@ -158,3 +158,4 @@ class ImplicitRepairTests(RepairFixture):
         request = send.call_args.args[0]
         self.assertEqual(request.full_url, 'https://api.deepseek.com/chat/completions')
         self.assertEqual(json.loads(request.data)['response_format'], {'type': 'json_object'})
+        self.assertEqual(json.loads(request.data)['thinking'], {'type': 'disabled'})

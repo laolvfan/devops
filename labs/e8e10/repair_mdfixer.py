@@ -22,6 +22,7 @@ def request_proposal(model, prompt):
             {'role': 'user', 'content': prompt},
         ],
         'response_format': {'type': 'json_object'},
+        'thinking': {'type': 'disabled'},
         'max_tokens': 512,
     }
     request = Request('https://api.deepseek.com/chat/completions',
