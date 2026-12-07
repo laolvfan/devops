@@ -1,5 +1,6 @@
 """Paper-style dependency patches for the supported C/Make profile."""
 
+import difflib
 import re
 from collections import defaultdict
 from pathlib import PurePosixPath
@@ -7,6 +8,57 @@ from pathlib import PurePosixPath
 
 VARIABLE = re.compile(r'\$\((\w+)\)')
 WILDCARD = re.compile(r'\$\(wildcard ([\w./-]+/\*\.h)\)')
+PATTERN_RECIPE = '%.o: %.c\n\tgcc $(CFLAGS) -c $< -o $@'
+DEPFILE_RECIPE = '%.o: %.c\n\tgcc $(CFLAGS) -MMD -MP -c $< -o $@'
+OBJECTS = ('main.o', 'helper.o')
+DEPFILES = '-include main.d helper.d'
+
+
+def has_pattern_recipe(makefile):
+    return any(re.search('^' + re.escape(recipe) + '$', makefile, re.M)
+               for recipe in (PATTERN_RECIPE, DEPFILE_RECIPE))
+
+
+def depfile_dependencies(project, makefile, target):
+    if DEPFILE_RECIPE not in makefile or DEPFILES not in makefile.splitlines():
+        return []
+    path = project / target.replace('.o', '.d')
+    if not path.is_file():
+        return []
+    rules = path.read_text().replace('\\\n', ' ').splitlines()
+    if not rules or not rules[0].startswith(target + ':'):
+        raise ValueError('UNSUPPORTED_DEPFILE')
+    return rules[0].split(':', 1)[1].split()
+
+
+def implicit_patch(makefile, edges, proposal):
+    if (not isinstance(proposal, dict) or set(proposal) != {'strategy'}
+            or proposal['strategy'] not in ('depfiles', 'target_prerequisites')):
+        raise ValueError('INVALID_MODEL_PROPOSAL')
+    if (not has_pattern_recipe(makefile) or DEPFILE_RECIPE in makefile
+            or any(target not in OBJECTS for target in edges)):
+        raise ValueError('UNSUPPORTED_IMPLICIT_RULE')
+    changed = makefile
+    if proposal['strategy'] == 'depfiles':
+        clean_recipe = '\trm -f main.o helper.o app'
+        if clean_recipe not in makefile.splitlines() or DEPFILES in makefile.splitlines():
+            raise ValueError('UNSUPPORTED_IMPLICIT_RULE')
+        changed = changed.replace(PATTERN_RECIPE, DEPFILE_RECIPE, 1)
+        changed = changed.replace(clean_recipe + '\n', clean_recipe + ' main.d helper.d\n', 1)
+        changed = changed.rstrip('\n') + '\n\n' + DEPFILES + '\n'
+    else:
+        for target, dependencies in edges.items():
+            matches = list(re.finditer(r'^' + re.escape(target) + r':[^\n]*$', changed, re.M))
+            if len(matches) > 1:
+                raise ValueError('UNSUPPORTED_TARGET')
+            additions = ' '.join(sorted(dependencies))
+            if matches:
+                rule = matches[0]
+                changed = changed[:rule.end()] + ' ' + additions + changed[rule.end():]
+            else:
+                changed = changed.rstrip('\n') + f'\n{target}: {additions}\n'
+    return ''.join(difflib.unified_diff(makefile.splitlines(True), changed.splitlines(True),
+                                       fromfile='a/Makefile', tofile='b/Makefile'))
 
 
 def wildcard_files(project, pattern):
